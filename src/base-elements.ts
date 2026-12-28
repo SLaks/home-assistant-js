@@ -46,7 +46,17 @@ export class SimpleEntityBasedElement extends LitElement {
   entityBindings?: EntityBinding<this, keyof this>[];
   entityIdProperties?: Array<string & keyof this>;
 
-  @property({ attribute: false }) hass?: HomeAssistant;
+  private _hass?: HomeAssistant;
+
+  @property({ attribute: false })
+  get hass(): HomeAssistant | undefined {
+    return this._hass;
+  }
+  set hass(value: HomeAssistant | undefined) {
+    const oldValue = this._hass;
+    this._hass = value;
+    this.requestUpdate("hass", oldValue);
+  }
 
   private propertyEntityId(p: EntityBinding<this, keyof this>): string {
     if (p.entityId) return p.entityId;

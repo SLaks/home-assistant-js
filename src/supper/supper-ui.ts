@@ -1,8 +1,8 @@
 import "./supper-list-selector.ts";
 import "./date-tab.ts";
 
-import { HomeAssistant, LovelaceCard } from "custom-card-helpers";
-import { property, state } from "lit/decorators.js";
+import { LovelaceCard } from "custom-card-helpers";
+import { state } from "lit/decorators.js";
 import { bindEntity, SimpleEntityBasedElement } from "../base-elements.ts";
 import { html, css, PropertyValues } from "lit";
 import { SupperForDate } from "./data-types.ts";
@@ -10,9 +10,6 @@ import { isDateToday } from "./helpers.ts";
 import { desktopMode, mobileMode } from "./styles.ts";
 
 export class SupperSelectorElement extends SimpleEntityBasedElement {
-  @property({ attribute: false })
-  hass?: HomeAssistant;
-
   @state()
   supperTimeEl?: LovelaceCard;
   @state()

@@ -1,9 +1,10 @@
 import "./card-list.ts";
+import type { PopupCardListElement } from "./card-list.ts";
 import "../todos/subscriber.ts";
 import { HomeAssistant } from "custom-card-helpers/dist/types";
 import { bindEntity, SimpleEntityBasedElement } from "../base-elements.ts";
 import { LitElement, html, css, PropertyValues } from "lit";
-import { property, state } from "lit/decorators.js";
+import { property, query, state } from "lit/decorators.js";
 import { shouldShowTodoCard } from "./todo-cards/due-times.ts";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { waitUntilNoHaDialogs } from "../helpers/dialogs.ts";
@@ -56,18 +57,40 @@ class PopupCardRunnerElement extends SimpleEntityBasedElement {
   @state()
   private displayMode: DisplayMode = DisplayMode.Popup;
 
-  override shouldUpdate(): boolean {
-    return true; // Always update, in case cards consume other entities.
-  }
-  override willUpdate(changedProps: PropertyValues<this>): void {
-    super.willUpdate(changedProps);
+  @query("popup-card-list")
+  private cardList?: PopupCardListElement;
 
-    // Always recount cards every minute in case a todo item reaches its due time.
-    this.cardCount =
+  private dueCheckTimer?: number;
+
+  override get hass() {
+    return super.hass;
+  }
+  override set hass(value: HomeAssistant | undefined) {
+    super.hass = value;
+    // Forward hass imperatively so nested cards stay live without
+    // re-rendering this runner on unrelated entity updates.
+    if (this.cardList) this.cardList.hass = value;
+  }
+
+  override shouldUpdate(changedProps: PropertyValues<this>): boolean {
+    // If we're only enabled in certain browsers, skip all updates in other browsers.
+    if (this.isDisabledInThisBrowser()) return false;
+    return super.shouldUpdate(changedProps);
+  }
+
+  private computeCardCount(): number {
+    return (
       this.cardEntities.length +
       this.todoItems.filter((i) =>
         shouldShowTodoCard(i, this.showUrgentTodosOnly),
-      ).length;
+      ).length
+    );
+  }
+
+  override willUpdate(changedProps: PropertyValues<this>): void {
+    super.willUpdate(changedProps);
+
+    this.cardCount = this.computeCardCount();
 
     // If the count actually changed, reopen the popup.
     // If this runs every time, isOpen will be stuck as
@@ -117,6 +140,32 @@ class PopupCardRunnerElement extends SimpleEntityBasedElement {
     if (this.parentElement?.localName === "hui-card-preview") {
       this.editMode = true;
     }
+
+    if (this.dueCheckTimer !== undefined) clearInterval(this.dueCheckTimer);
+
+    this.cardCount = this.computeCardCount();
+    // Recount cards every minute in case a todo item reaches its snooze time.
+    this.dueCheckTimer = window.setInterval(() => {
+      if (!this.todoItems.length) return;
+      if (this.isDisabledInThisBrowser()) return;
+      const newCount = this.computeCardCount();
+      if (newCount !== this.cardCount) this.cardCount = newCount;
+    }, 60_000);
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    if (this.dueCheckTimer !== undefined) {
+      clearInterval(this.dueCheckTimer);
+      this.dueCheckTimer = undefined;
+    }
+  }
+
+  private isDisabledInThisBrowser(): boolean {
+    return (
+      !this.editMode &&
+      this.browserIds?.has(window.browser_mod?.browserID ?? "") === false
+    );
   }
 
   static styles = css`
@@ -286,11 +335,35 @@ interface CardConfig extends CardBehaviorOptions {
 }
 
 class ManualPopupCardsElement extends LitElement {
+  @query("popup-card-list")
+  private cardList?: PopupCardListElement;
+
+  private _hass?: HomeAssistant;
+
   @property({ attribute: false })
-  hass?: HomeAssistant;
+  get hass(): HomeAssistant | undefined {
+    return this._hass;
+  }
+  set hass(value: HomeAssistant | undefined) {
+    const oldValue = this._hass;
+    this._hass = value;
+    if (this.cardList) this.cardList.hass = value;
+    this.requestUpdate("hass", oldValue);
+  }
 
   @state()
   cardEntities: string[] = [];
+
+  override shouldUpdate(changedProps: PropertyValues<this>): boolean {
+    if (
+      changedProps.size === 1 &&
+      changedProps.has("hass") &&
+      changedProps.get("hass")
+    ) {
+      return false;
+    }
+    return true;
+  }
 
   async setConfig(config: { entities: string[] }) {
     if (!config.entities) throw new Error("Please specify entities");

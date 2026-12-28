@@ -8,7 +8,7 @@ import {
   LovelaceViewConfig,
 } from "custom-card-helpers";
 import { css, html, LitElement, PropertyValues } from "lit";
-import { property, query, state } from "lit/decorators.js";
+import { property, query, queryAll, state } from "lit/decorators.js";
 import { CardHelpers } from "../types";
 import { shouldShowTodoCard } from "./todo-cards/due-times";
 import { classMap } from "lit/directives/class-map.js";
@@ -24,15 +24,29 @@ const CARD_SPACING = 16;
 const MIN_CARD_WIDTH = 200;
 
 /** Renders a list of entity IDs as popup cards */
-class PopupCardListElement extends LitElement {
+export class PopupCardListElement extends LitElement {
   @query(".Root")
   private root?: HTMLElement;
+
+  @queryAll("popup-todo-card")
+  private todoCardElements!: NodeListOf<HTMLElement & { hass?: HomeAssistant }>;
 
   @property({ attribute: "display-mode" })
   displayMode: DisplayMode = DisplayMode.Popup;
 
+  private _hass?: HomeAssistant;
+
   @property({ attribute: false })
-  hass?: HomeAssistant;
+  get hass(): HomeAssistant | undefined {
+    return this._hass;
+  }
+  set hass(value: HomeAssistant | undefined) {
+    const oldValue = this._hass;
+    this._hass = value;
+    this.cardMap.forEach((card) => (card.hass = value));
+    this.todoCardElements.forEach((card) => (card.hass = value));
+    this.requestUpdate("hass", oldValue);
+  }
 
   @property({ attribute: false, type: Array })
   moveToListIds: string[] = [];
@@ -70,18 +84,37 @@ class PopupCardListElement extends LitElement {
     window.loadCardHelpers().then((h) => (this.helpers = h));
   }
 
+  override shouldUpdate(changedProps: PropertyValues<this>): boolean {
+    // `hass` is forwarded imperatively to nested cards in `set hass`, so
+    // skip re-rendering this container on subsequent hass-only ticks (if
+    // we already have this.hass).
+    if (changedProps.size === 1 && changedProps.get("hass")) return false;
+    return true;
+  }
+
   willUpdate(changedProps: PropertyValues<this>) {
     super.willUpdate(changedProps);
-    if (changedProps.has("cardEntities") || changedProps.has("helpers"))
+    // Only recreate cards if a relevant dependency changed.
+    if (
+      changedProps.has("cardEntities") ||
+      changedProps.has("helpers") ||
+      (changedProps.has("hass") && !changedProps.get("hass"))
+    ) {
       this.createCards();
+    }
     if (changedProps.has("todoItems") || changedProps.has("cardCount"))
       this.updateTodos();
-    if (changedProps.has("cardCount")) this.calculateCardWidth();
     this.cardMap.forEach((card) => (card.hass = this.hass));
   }
-  protected override updated(_changedProperties: PropertyValues): void {
-    super.updated(_changedProperties);
-    this.calculateCardWidth();
+  protected override updated(changedProperties: PropertyValues<this>): void {
+    super.updated(changedProperties);
+    if (
+      changedProperties.has("cardCount") ||
+      changedProperties.has("displayMode") ||
+      changedProperties.has("cardsToRender")
+    ) {
+      this.calculateCardWidth();
+    }
   }
 
   /**
@@ -328,6 +361,16 @@ class PopupCardListElement extends LitElement {
     const newCardIds = this.cardEntities.filter(
       (id) => !this.cardMap.has(id) && !this.missingCards.includes(id),
     );
+    // If there are no new cards, trim any removed cards and skip the fetch.
+    if (!newCardIds.length) {
+      this.cardsToRender = this.cardEntities.filter((id) =>
+        this.cardMap.has(id),
+      );
+      this.missingCards = this.missingCards.filter((id) =>
+        this.cardEntities.includes(id),
+      );
+      return;
+    }
 
     const popupCardsDashboard = await this.hass.callWS<NewerLovelaceConfig>({
       type: "lovelace/config",
@@ -347,14 +390,18 @@ class PopupCardListElement extends LitElement {
         s["max-width"] = s.width;
         delete s.width;
       });
-      this.cardMap.set(c.entity, this.helpers!.createCardElement(c));
+      const card = this.helpers!.createCardElement(c);
+      card.hass = this.hass;
+      this.cardMap.set(c.entity, card);
     });
+    // Update the card lists based on the new cards.
     this.missingCards = this.cardEntities.filter(
       (entity) => !allCards.some((c) => c.entity === entity),
     );
     this.cardsToRender = this.cardEntities.filter((entity) =>
       allCards.some((c) => c.entity === entity),
     );
+    // cardMap is not reactive, so we must manually trigger an update to re-render the list of cards.
     this.requestUpdate();
   }
 }
